@@ -13,6 +13,8 @@ from google.genai import types
 from openai import OpenAI
 from pydantic import BaseModel
 
+from security import Guard
+
 
 app = FastAPI()
 
@@ -23,6 +25,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Klucz aplikacji + limity kosztów AI (opis zmiennych w security.py).
+app.middleware("http")(Guard())
 
 AI_PROVIDER = os.environ.get("AI_PROVIDER", "gemini").strip().lower()
 
