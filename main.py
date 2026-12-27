@@ -263,19 +263,28 @@ def apply_extra_fallbacks(result_json: dict) -> dict:
     if not isinstance(additives, list):
         additives = []
 
-    if saturated_fat <= 0 and fat > 0:
+    # Szacunki TYLKO dla pól, których AI w ogóle nie zwróciło. Jawne 0 to
+    # odpowiedź (cola nie ma błonnika, olej nie ma soli) — wcześniej serwer
+    # nadpisywał je zgadywanymi liczbami, np. 2 g błonnika w coli.
+    def missing(*keys: str) -> bool:
+        return all(result_json.get(key) in (None, "") for key in keys)
+
+    estimated = []
+    if saturated_fat <= 0 and fat > 0 and missing("saturated_fat", "saturatedFat"):
         if any(word in name for word in ["ser", "pizza", "burger", "mięso", "mieso", "sos", "makaron", "lasagne", "zapiekanka"]):
             saturated_fat = round(fat * 0.30, 1)
         else:
             saturated_fat = round(fat * 0.20, 1)
+        estimated.append("tłuszcze nasycone")
 
-    if fiber <= 0 and carbs > 15:
+    if fiber <= 0 and carbs > 15 and missing("fiber"):
         if any(word in name for word in ["makaron", "pieczywo", "chleb", "płatki", "platki", "owsianka", "warzywa", "ryż", "ryz", "morele", "morela"]):
             fiber = round(carbs * 0.07, 1)
         else:
             fiber = round(carbs * 0.04, 1)
+        estimated.append("błonnik")
 
-    if salt <= 0:
+    if salt <= 0 and calories > 0 and missing("salt"):
         if any(word in name for word in ["pizza", "burger", "frytki", "kanapka", "makaron", "sos", "gotowe", "lasagne", "zapiekanka", "ser"]):
             salt = 1.5 if calories > 600 else 1.0
         elif calories > 400:
@@ -284,11 +293,12 @@ def apply_extra_fallbacks(result_json: dict) -> dict:
             salt = 0.3
         else:
             salt = 0.1
+        estimated.append("sól")
 
-    if note:
-        note = note + " Dodatkowe wartości mogły zostać oszacowane, jeśli nie były widoczne na etykiecie."
-    else:
-        note = "Dodatkowe wartości mogły zostać oszacowane, jeśli nie były widoczne na etykiecie."
+    # Ślad tylko wtedy, gdy coś faktycznie oszacowano — i co dokładnie.
+    if estimated:
+        extra = "Oszacowano brakujące wartości: " + ", ".join(estimated) + "."
+        note = f"{note} {extra}".strip()
 
     result = {
         "name": name_raw,
@@ -337,6 +347,7 @@ Format:
   "saturated_fat": liczba_gramow_tluszczow_nasyconych,
   "fiber": liczba_gramow_blonnika,
   "salt": liczba_gramow_soli,
+  "portion_grams": szacowana_waga_calej_porcji_w_gramach,
   "confidence": liczba_od_0_do_1,
   "note": "krótka uwaga po polsku",
   "microNutrients": {{
@@ -382,9 +393,10 @@ Format:
 }}
 
 Bardzo ważne:
-- Analizuj tylko posiłek, produkt albo opakowanie jako całość.
-- Nie zwracaj listy ingredients.
-- Nie rozbijaj posiłku na składniki, chyba że użytkownik wyraźnie opisze porcję i trzeba oszacować całość.
+- Domyślnie analizuj posiłek, produkt albo opakowanie jako całość i nie zwracaj listy ingredients.
+- Jeżeli opis użytkownika wprost prosi o rozbicie na składniki (pole "ingredients"), zwróć je dokładnie w formacie z opisu.
+- Wartości podawaj dla CAŁEJ porcji widocznej na zdjęciu, a jej wagę w "portion_grams". Szacuj ją z rozmiaru względem talerza (obiadowy ok. 26 cm), sztućców, dłoni i opakowań. Doliczaj tłuszcz do smażenia i sosy.
+- Jeżeli produkt naprawdę nie zawiera danego składnika (np. cola — błonnik, olej — sól), wpisz 0.
 - Jeśli widzisz tabelę wartości odżywczych, użyj jej jako głównego źródła.
 - Jeśli użytkownik podał ilość porcji, przelicz wartości na zjedzoną ilość.
 - Jeśli użytkownik pyta o składnik na 100 g, zwróć wartości na 100 g.
