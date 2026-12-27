@@ -42,3 +42,33 @@ class MealFallbacksTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OptionalParamsTest(unittest.TestCase):
+    def test_retries_without_optional_params_when_rejected(self):
+        from main import create_with_optional_params
+        calls = []
+
+        def create(**kwargs):
+            calls.append(kwargs)
+            if "text" in kwargs:
+                raise ValueError("Unsupported parameter: 'text.format'")
+            return "ok"
+
+        request = {
+            "model": "m",
+            "text": {"format": {"type": "json_object"}},
+            "input": [{"content": [{"type": "input_image", "detail": "high"}]}],
+        }
+        self.assertEqual(create_with_optional_params(create, request, ("text", "detail")), "ok")
+        self.assertNotIn("text", calls[1])
+        self.assertNotIn("detail", calls[1]["input"][0]["content"][0])
+
+    def test_other_errors_are_not_swallowed(self):
+        from main import create_with_optional_params
+
+        def create(**kwargs):
+            raise RuntimeError("429 rate limit")
+
+        with self.assertRaises(RuntimeError):
+            create_with_optional_params(create, {"model": "m"}, ("text",))

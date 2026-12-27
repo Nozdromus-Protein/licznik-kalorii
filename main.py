@@ -423,13 +423,53 @@ def get_mime_type(image_bytes: bytes) -> str:
     return mime_type
 
 
+def _strip_optional(request: dict, names: tuple) -> dict:
+    stripped = {k: v for k, v in request.items() if k not in names}
+    if "detail" in names:
+        for message in stripped.get("input", []):
+            for part in message.get("content", []):
+                part.pop("detail", None)
+    return stripped
+
+
+def create_with_optional_params(create, request: dict, optional: tuple):
+    """Wywołuje API z parametrami poprawiającymi jakość; gdy model ich nie
+    obsługuje (błąd parametru), powtarza zapytanie bez nich — analiza ma
+    działać zawsze, a nie tylko na modelu, który zna wszystkie opcje."""
+    try:
+        return create(**request)
+    except Exception as error:
+        text = str(error).lower()
+        if not any(word in text for word in ("unsupported", "unknown", "invalid", "not supported", "parameter")):
+            raise
+        print("PARAMETRY OPCJONALNE ODRZUCONE, PONAWIAM BEZ NICH:", error)
+        return create(**_strip_optional(request, optional))
+
+
+def generate_gemini_json(client, model_name: str, contents: list):
+    """Gemini w trybie JSON (bez markdownu i tekstu wokół obiektu); stary
+    model bez tej opcji dostaje zwykłe zapytanie."""
+    try:
+        return client.models.generate_content(
+            model=model_name,
+            contents=contents,
+            config=types.GenerateContentConfig(response_mime_type="application/json"),
+        )
+    except Exception as error:
+        text = str(error).lower()
+        if "mime" not in text and "json" not in text and "config" not in text:
+            raise
+        print("GEMINI BEZ TRYBU JSON:", error)
+        return client.models.generate_content(model=model_name, contents=contents)
+
+
 async def analyze_with_openai(prompt: str, image_bytes: bytes, mime_type: str) -> dict:
     client = get_openai_client()
 
     image_base64 = base64.b64encode(image_bytes).decode("utf-8")
     image_url = f"data:{mime_type};base64,{image_base64}"
 
-    response = client.responses.create(
+    request = dict(
         model=OPENAI_MODEL,
         input=[
             {
@@ -442,12 +482,21 @@ async def analyze_with_openai(prompt: str, image_bytes: bytes, mime_type: str) -
                     {
                         "type": "input_image",
                         "image_url": image_url,
+                        # "auto" potrafi zmniejszyć zdjęcie do miniatury —
+                        # przy szacowaniu porcji i rozróżnianiu składników
+                        # liczą się szczegóły talerza.
+                        "detail": "high",
                     },
                 ],
             }
         ],
-        max_output_tokens=5000,
+        # Rozpisanie składników + rozumowanie modelu potrzebują więcej miejsca;
+        # ucięta odpowiedź to niepoprawny JSON i błąd analizy.
+        max_output_tokens=9000,
+        # Tryb JSON: model nie może dopisać tekstu wokół obiektu.
+        text={"format": {"type": "json_object"}},
     )
+    response = create_with_optional_params(client.responses.create, request, ("text", "detail"))
 
     result_text = getattr(response, "output_text", "") or ""
 
@@ -489,12 +538,10 @@ async def analyze_with_gemini(prompt: str, image_bytes: bytes, mime_type: str) -
             try:
                 current_client = get_gemini_client(index)
 
-                response = current_client.models.generate_content(
-                    model=model_name,
-                    contents=[
-                        prompt,
-                        image_part,
-                    ],
+                response = generate_gemini_json(
+                    current_client,
+                    model_name,
+                    [prompt, image_part],
                 )
 
                 result_text = clean_json_text(response.text or "")
