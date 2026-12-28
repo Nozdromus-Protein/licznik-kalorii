@@ -40,6 +40,45 @@ class MealFallbacksTest(unittest.TestCase):
         self.assertNotIn("Nie zwracaj listy ingredients.", p)
 
 
+class RecipeCompletenessTest(unittest.TestCase):
+    def test_flags_missing_ingredients(self):
+        import main
+        raw = {
+            "calories": 1320,
+            "ingredient_details": [
+                {"name": "mąka", "amount_grams": 200, "calories_per_100g": 350},
+                {"name": "jaja", "amount_grams": 110, "calories_per_100g": 143},
+                {"name": "mleko", "amount_grams": 150, "calories_per_100g": 50},
+            ],
+        }
+        self.assertIn("niekompletna", main.recipe_completeness_problem(raw))
+
+    def test_accepts_consistent_recipe(self):
+        import main
+        raw = {
+            "calories": 940,
+            "ingredient_details": [
+                {"name": "mąka", "amount_grams": 200, "calories_per_100g": 350},
+                {"name": "jaja", "amount_grams": 110, "calories_per_100g": 143},
+                {"name": "mleko", "amount_grams": 150, "calories_per_100g": 50},
+            ],
+        }
+        self.assertIsNone(main.recipe_completeness_problem(raw))
+
+    def test_retry_uses_corrected_answer(self):
+        import main
+        bad = {"calories": 1320, "ingredients": ["a"], "ingredient_details": [
+            {"name": "mąka", "amount_grams": 200, "calories_per_100g": 350}]}
+        good = {"calories": 700, "ingredients": ["a", "b"], "ingredient_details": [
+            {"name": "mąka", "amount_grams": 200, "calories_per_100g": 350}]}
+        prompts = []
+        def call(prompt):
+            prompts.append(prompt)
+            return bad if len(prompts) == 1 else good
+        self.assertIs(main.with_completeness_retry(call, "P"), good)
+        self.assertIn("POPRAWKA", prompts[1])
+
+
 if __name__ == "__main__":
     unittest.main()
 

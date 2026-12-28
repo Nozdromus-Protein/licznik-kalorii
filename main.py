@@ -948,7 +948,7 @@ Zwroc WYLACZNIE poprawny JSON bez markdown:
   "total_weight_grams": szacowana_masa_gotowego_dania,
   "confidence": liczba_od_0_do_1,
   "allergens": ["alergeny"],
-  "substitutes": ["SKLADNIK -> ZAMIENNIK (proporcja)"],
+  "substitutes": ["mąka pszenna → mąka bezglutenowa (1:1)"],
   "storage": "1-2 zdania o przechowywaniu"
 }}
 
@@ -972,7 +972,76 @@ ZASADY OBLICZEN:
   przygotowaniem. total_weight_grams oznacza mase po ugotowaniu/upieczeniu.
 - Kazdy skladnik kaloryczny musi miec osobny wpis ingredient_details.
 - Gdy ilosc jest niewidoczna, oszacuj ja ostroznie i obniz confidence.
+
+KOMPLETNOSC (najczestszy blad):
+- ingredients i ingredient_details musza zawierac WSZYSTKIE skladniki z
+  krokow przygotowania i z nazwy dania. "Jablka w ciescie" maja jablka,
+  "nalesniki z serem" maja ser. Kazdy produkt wspomniany w krokach (cukier,
+  posypka, olej) musi byc na liscie.
+- Jezeli kroki kaza smazyc na tluszczu, dodaj tluszcz wchloniety przez danie
+  (zwykle 8-15 g na porcje) jako included=true, chyba ze uzytkownik wyraznie
+  napisal, ze smazy bez tluszczu.
+- calories itd. musza byc rowne sumie z ingredient_details. Nie podawaj sumy,
+  ktorej lista skladnikow nie uzasadnia.
+
+JEZYK: wszystkie teksty (name, description, ingredients, steps, substitutes,
+storage) pisz normalna polszczyzna z polskimi znakami (ą, ę, ł, ó, ś, ż...),
+zwyklymi literami, nie WIELKIMI.
 """
+
+
+def recipe_completeness_problem(raw: dict) -> Optional[str]:
+    """Wykrywa przepis, w ktorym lista skladnikow nie tlumaczy sumy kalorii
+    albo pomija skladnik z kroku przygotowania. Zwraca opis bledu dla AI
+    (do jednej poprawki) albo None."""
+    if not isinstance(raw, dict):
+        return None
+    details = raw.get("ingredient_details")
+    if not isinstance(details, list) or not details:
+        return "Brakuje ingredient_details - podaj kazdy skladnik z masa i wartosciami na 100 g."
+    claimed = to_float(raw.get("calories"), 0)
+    summed = 0.0
+    for item in details:
+        if not isinstance(item, dict):
+            continue
+        included = str(item.get("included", True)).strip().lower() not in ("false", "0", "no", "nie")
+        if not included:
+            continue
+        grams = to_float(item.get("amount_grams") or item.get("grams"), 0)
+        kcal100 = to_float(item.get("calories_per_100g"), 0)
+        summed += grams * kcal100 / 100
+    if claimed > 0 and summed > 0:
+        diff = abs(claimed - summed)
+        if diff > max(150.0, 0.2 * claimed):
+            return (
+                f"Suma ze skladnikow to {summed:.0f} kcal, a podales {claimed:.0f} kcal. "
+                "Lista skladnikow jest niekompletna albo masy sa zle - dopisz brakujace "
+                "skladniki (takze te z nazwy dania i z krokow, np. tluszcz do smazenia) "
+                "i popraw sumy."
+            )
+    return None
+
+
+def with_completeness_retry(call, prompt: str) -> dict:
+    """Jedna poprawka, gdy przepis jest wewnetrznie sprzeczny. Druga odpowiedz
+    jest przyjmowana nawet z bledem - lepszy przepis do recznej poprawki niz
+    porazka; aplikacja i tak liczy sume ze skladnikow."""
+    data = call(prompt)
+    problem = recipe_completeness_problem(data)
+    if problem is None:
+        return data
+    print("PRZEPIS AI - POPRAWKA:", problem)
+    try:
+        fixed = call(
+            prompt
+            + "\n\nPOPRAWKA: Twoja poprzednia odpowiedz byla bledna. "
+            + problem
+            + " Zwroc caly poprawiony JSON."
+        )
+    except Exception as error:
+        print("PRZEPIS AI - POPRAWKA NIEUDANA:", error)
+        return data
+    return fixed if isinstance(fixed, dict) and fixed.get("ingredients") else data
 
 
 def normalize_recipe_result(data: dict, servings: int) -> dict:
@@ -1114,7 +1183,9 @@ def generate_recipe(body: RecipeGenerateRequest):
     servings = max(1, min(999, body.servings))
     prompt = build_recipe_prompt(description, servings, body.meal_type)
     try:
-        data = normalize_recipe_result(generate_text_json(prompt), servings)
+        data = normalize_recipe_result(
+            with_completeness_retry(generate_text_json, prompt), servings
+        )
     except Exception as error:
         raise HTTPException(status_code=502, detail=str(error))
     print("PRZEPIS AI:", str(data)[:400])
@@ -1155,14 +1226,33 @@ async def analyze_recipe(
     selected_provider = (ai_provider or AI_PROVIDER).strip().lower()
     mime_type = get_mime_type(image_bytes) if image_bytes else ""
 
-    async def analyze_with(provider_name: str) -> dict:
+    async def analyze_once(provider_name: str, current_prompt: str) -> dict:
         if provider_name in ("openai", "gpt"):
             if image_bytes:
-                return await analyze_with_openai(prompt, image_bytes, mime_type)
-            return generate_openai_text_json(prompt)
+                return await analyze_with_openai(current_prompt, image_bytes, mime_type)
+            return generate_openai_text_json(current_prompt)
         if image_bytes:
-            return await analyze_with_gemini(prompt, image_bytes, mime_type)
-        return generate_text_json(prompt)
+            return await analyze_with_gemini(current_prompt, image_bytes, mime_type)
+        return generate_text_json(current_prompt)
+
+    async def analyze_with(provider_name: str) -> dict:
+        data = await analyze_once(provider_name, prompt)
+        problem = recipe_completeness_problem(data)
+        if problem is None:
+            return data
+        print("PRZEPIS AI - POPRAWKA:", problem)
+        try:
+            fixed = await analyze_once(
+                provider_name,
+                prompt
+                + "\n\nPOPRAWKA: Twoja poprzednia odpowiedz byla bledna. "
+                + problem
+                + " Zwroc caly poprawiony JSON.",
+            )
+        except Exception as error:
+            print("PRZEPIS AI - POPRAWKA NIEUDANA:", error)
+            return data
+        return fixed if isinstance(fixed, dict) and fixed.get("ingredients") else data
 
     try:
         if selected_provider in ("openai", "gpt"):
