@@ -688,10 +688,7 @@ def generate_text_json(prompt: str, meta: Optional[Dict[str, Any]] = None) -> di
         for index in range(len(GEMINI_API_KEYS)):
             try:
                 current_client = get_gemini_client(index)
-                response = current_client.models.generate_content(
-                    model=model_name,
-                    contents=[prompt],
-                )
+                response = generate_gemini_json(current_client, model_name, [prompt])
                 result = json.loads(clean_json_text(response.text or ""))
                 if meta is not None:
                     meta["aiProvider"] = "gemini"
@@ -710,15 +707,20 @@ def generate_openai_text_json(prompt: str, meta: Optional[Dict[str, Any]] = None
         meta["aiProvider"] = "openai"
         meta["aiModel"] = OPENAI_MODEL
     client = get_openai_client()
-    response = client.responses.create(
-        model=OPENAI_MODEL,
-        input=[
-            {
-                "role": "user",
-                "content": [{"type": "input_text", "text": prompt}],
-            }
-        ],
-        max_output_tokens=8000,
+    response = create_with_optional_params(
+        client.responses.create,
+        dict(
+            model=OPENAI_MODEL,
+            input=[
+                {
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": prompt}],
+                }
+            ],
+            max_output_tokens=8000,
+            text={"format": {"type": "json_object"}},
+        ),
+        ("text",),
     )
     result_text = getattr(response, "output_text", "") or ""
     if not result_text:
@@ -1335,10 +1337,7 @@ def generate_text_json_with_images(
         for index in range(len(GEMINI_API_KEYS)):
             try:
                 current_client = get_gemini_client(index)
-                response = current_client.models.generate_content(
-                    model=model_name,
-                    contents=parts,
-                )
+                response = generate_gemini_json(current_client, model_name, parts)
                 result = json.loads(clean_json_text(response.text or ""))
                 if meta is not None:
                     meta["aiProvider"] = "gemini"
@@ -1368,12 +1367,18 @@ def generate_openai_text_json_with_images(
             {
                 "type": "input_image",
                 "image_url": f"data:{mime or 'image/jpeg'};base64,{encoded}",
+                "detail": "high",
             }
         )
-    response = client.responses.create(
-        model=OPENAI_MODEL,
-        input=[{"role": "user", "content": content}],
-        max_output_tokens=8000,
+    response = create_with_optional_params(
+        client.responses.create,
+        dict(
+            model=OPENAI_MODEL,
+            input=[{"role": "user", "content": content}],
+            max_output_tokens=8000,
+            text={"format": {"type": "json_object"}},
+        ),
+        ("text", "detail"),
     )
     result_text = getattr(response, "output_text", "") or ""
     if not result_text:
